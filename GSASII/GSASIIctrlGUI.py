@@ -2510,15 +2510,20 @@ def SelectEdit1Var(G2frame,array,labelLst,elemKeysLst,dspLst,refFlgElem):
         refdictlst = None
     Id = G2gd.GetGPXtreeItemId(G2frame,G2frame.root,hst)
     hstData = G2frame.GPXtree.GetItemPyData(G2gd.GetGPXtreeItemId(G2frame,Id,'Instrument Parameters'))[0]
+    # number of instrument parameters, not counting 2theta offset polynomial terms
+    nInst = lambda inst: len(inst)-len(G2lat.getTThOffKeys(inst))
     for h in copyList:
         Id = G2gd.GetGPXtreeItemId(G2frame,G2frame.root,h)
         instData = G2frame.GPXtree.GetItemPyData(G2gd.GetGPXtreeItemId(G2frame,Id,'Instrument Parameters'))[0]
-        if len(hstData) != len(instData) or hstData['Type'][0] != instData['Type'][0]:  #don't mix data types or lam & lam1/lam2 parms!
+        if nInst(hstData) != nInst(instData) or hstData['Type'][0] != instData['Type'][0]:  #don't mix data types or lam & lam1/lam2 parms!
             print (h+' not copied - instrument parameters not commensurate')
             continue
         hData = G2frame.GPXtree.GetItemPyData(G2gd.GetGPXtreeItemId(G2frame,Id,TreeItemType))
         if TreeItemType == 'Instrument Parameters':
             hData = hData[0]
+            if keyLst[0] not in hData:  #e.g. a 2theta offset term not in this histogram
+                print (h+' not copied - '+str(keyLst[0])+' not defined')
+                continue
         #copy the value if it is changed or we will not edit in a table
         valNow = unkey(array,keyLst)
         if copyopts['startvalue'] != valNow or not copyopts['InTable']:

@@ -6465,6 +6465,8 @@ Do you want to transfer the cell refinement flag to the Dij terms?
             text = 'Detailed results are in ' + lst + '.lst\n'
             if Msg.get('Frozen'):
                 text += '\n' +  Msg['Frozen']
+            if Msg.get('TThOff'):   # 2theta offset polynomial advisory
+                text += '\n' + Msg['TThOff'] + '\n'
             if Msg.get('steepestNum',0) > 0:
                 text += '\nNote that {} histograms had extreme correlations where steepest descents dominates\n'.format(Msg['steepestNum'])
             if len(Msg.get('maxshift/sigma',[])) > 0:

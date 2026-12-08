@@ -2628,6 +2628,27 @@ def UpdateLimitsGrid(G2frame, data,datatype):
 #####  Instrument parameters
 ################################################################################
 
+#help text for the 2theta offset polynomial terms (TThOff1,...) in Instrument Parameters
+TThOffHelpText = '''2\u03b8 offset polynomial (constant wavelength data only)%%
+\u03942\u03b8(\xb0) = c1\u00b7\u03b8 + c2\u00b7\u03b8^2 + ... + cN\u00b7\u03b8^N, where \u03b8 is the
+Bragg angle in radians (from \u03bb and d). \u03942\u03b8 is added to the computed
+peak positions in the same way as Zero, which is the constant term: positive
+values move peaks to higher 2\u03b8. Coefficients are in degrees 2\u03b8 (per radian^n).%%
+TOPAS: th2_offset = A + B*Th + C*Th^2 + D*Th^3 maps without change of sign or
+units to Zero = A, TThOff1 = B, TThOff2 = C, TThOff3 = D, provided that \u03bb,
+the cell and other peak-shift terms (e.g. specimen displacement) are the same;
+check by refining only Zero (and profile terms) on the standard. A polynomial in
+2\u03b8 (deg), \u03a3 a_n\u00b7(2\u03b8)^n, converts as c_n = a_n\u00b7(360/\u03c0)^n.%%
+These terms are strongly correlated with \u03bb, lattice parameters, Dij and
+sample displacement/transparency: calibrate them on a standard with \u03bb and
+the cell fixed (refine Zero and the terms), then keep them fixed for samples.
+At most 3 terms can be used: higher terms cannot be separated from the
+lower ones and Zero at the default SVD tolerance. These terms are not used
+in peak fitting.%%
+Unlike a CorrectionCode in an .instprm file, which changes the observed 2\u03b8
+values when data are read, these terms are part of the model, can be refined
+and are saved with Save profile.'''
+
 def UpdateInstrumentGrid(G2frame,data):
     '''respond to selection of PWDR/SASD/REFD/HKLF Instrument Parameters
     data tree item.
@@ -2639,6 +2660,7 @@ def UpdateInstrumentGrid(G2frame,data):
             data['Bank'] = [bank,bank,0]
         else:
             data['Bank'] = [1,1,0]
+    TThOffKeys = [G2lat.TThOffPfx+str(i) for i in range(1,G2lat.TThOffMAXN+1)]
 
     def keycheck(keys):
         good = []
@@ -2646,6 +2668,8 @@ def UpdateInstrumentGrid(G2frame,data):
             if key in ['Type','Bank','U','V','W','X','Y','Z','SH/L','I(L2)/I(L1)','alpha','A','B','C',
                 'beta-0','beta-1','beta-q','sig-0','sig-1','sig-2','sig-q','Polariz.','alpha-0','alpha-1',
                 'Lam','Azimuth','2-theta','fltPath','difC','difA','difB','Zero','Lam1','Lam2','XE','YE','ZE','WE']:
+                good.append(key)
+            elif key in TThOffKeys:     #2theta offset polynomial terms
                 good.append(key)
         return good
 
@@ -2794,9 +2818,16 @@ def UpdateInstrumentGrid(G2frame,data):
                     Inst,Inst2 = G2frame.GPXtree.GetItemPyData(G2gd.GetGPXtreeItemId(G2frame,G2frame.PatternId,'Instrument Parameters'))
                     if 'Bank' not in Inst:  #patch for old .instprm files - may cause faults for TOF data
                         Inst['Bank'] = [1,1,0]
+                    G2lat.replaceTThOff(Inst,instvals[0])   #2theta offset terms are replaced, not merged
                     Inst.update(instvals[0])
                     if 'B' in Inst['Type'][1] and 'SH/L' in Inst:
                         del Inst['SH/L']
+                    try:
+                        G2lat.checkTThOff(Inst)
+                    except ValueError as msg:
+                        G2lat.replaceTThOff(Inst,{})
+                        G2frame.ErrorDialog('Invalid 2theta offset terms',
+                            '{}\nfrom {}; 2theta offset polynomial terms not loaded'.format(msg,filename))
                     RefreshInstrumentGrid(event,doAnyway=True)          #to get peaks updated
                     UpdateInstrumentGrid(G2frame,data)
                 else:
@@ -2885,6 +2916,10 @@ def UpdateInstrumentGrid(G2frame,data):
         UpdateInstrumentGrid(G2frame,data)
         G2plt.PlotPeakWidths(G2frame)
 
+    def NoTThOffLen(inst):
+        'number of instrument parameters, not counting 2theta offset polynomial terms'
+        return len(inst)-len(G2lat.getTThOffKeys(inst))
+
     def OnInstFlagCopy(event):
         hst = G2frame.GPXtree.GetItemText(G2frame.PatternId)
         histList = GetHistsLikeSelected(G2frame)
@@ -2912,9 +2947,10 @@ def UpdateInstrumentGrid(G2frame,data):
             instData = G2frame.GPXtree.GetItemPyData(G2gd.GetGPXtreeItemId(G2frame,Id,'Instrument Parameters'))[0]
             if 'Bank' not in instData:
                 instData['Bank'] = [1,1,0]
-            if len(data) == len(instData) and instType == instData['Type'][0]:   #don't mix data types or lam & lam1/lam2 parms!
+            if NoTThOffLen(data) == NoTThOffLen(instData) and instType == instData['Type'][0]:   #don't mix data types or lam & lam1/lam2 parms!
                 for item in instData:
                     if item not in ['Source',]:
+                        if item not in flags and item.startswith(G2lat.TThOffPfx): continue   #2theta offset term not in source
                         instData[item][2] = copy.copy(flags[item])
             else:
                 print (item+' not copied - instrument parameters not commensurate')
@@ -2952,10 +2988,11 @@ def UpdateInstrumentGrid(G2frame,data):
                 instData['Source'] = ['','']
             if 'Z' not in instData:
                 instData['Z'] = [0.,0.,False]
-            if len(data) == len(instData) and instType == instData['Type'][0]:  #don't mix data types or lam & lam1/lam2 parms!
+            if NoTThOffLen(data) == NoTThOffLen(instData) and instType == instData['Type'][0]:  #don't mix data types or lam & lam1/lam2 parms!
+                G2lat.replaceTThOff(instData,copyData)  #2theta offset terms are replaced, not merged
                 instData.update(copyData)
             else:
-                if len(data) != len(instData):
+                if NoTThOffLen(data) != NoTThOffLen(instData):
                     print (item+' not copied - %d instrument parameters do not match source # %d'%(len(instData),len(data)))
                 else:
                     print (item+' not copied - instrument type %s does not match source type %s'%(instData['Type'][0],instType))
@@ -2986,6 +3023,19 @@ def UpdateInstrumentGrid(G2frame,data):
         item = RefObj[Obj.GetId()]
         insRef[item] = Obj.GetValue()
         updateData(insVal,insRef)
+
+    def OnTThOffTerms(event):
+        '''Change the number of 2theta offset polynomial terms; terms
+        TThOff1...TThOffN are kept, new ones are zero & not refined
+        '''
+        updateData(insVal,insRef)
+        N = int(event.GetEventObject().GetValue())
+        newTerms = {}
+        for n in range(1,N+1):
+            item = G2lat.TThOffPfx+str(n)
+            newTerms[item] = data.get(item,[0.0,0.0,False])
+        G2lat.replaceTThOff(data,newTerms)
+        wx.CallAfter(UpdateInstrumentGrid,G2frame,data)
 
     def OnCopy1Val(event):
         '''Select one instrument parameter value to edit and copy to many histograms.
@@ -3043,6 +3093,31 @@ def UpdateInstrumentGrid(G2frame,data):
 
     def MakeParameterWindow():
         'Displays the Instrument parameters in the dataWindow frame'
+
+        def MakeTThOffSizer():
+            '''Adds rows to instSizer for the 2theta offset polynomial: number of
+            terms selector & help, then value & refine flag for TThOff1...TThOffN
+            '''
+            nTerms = len(G2lat.getTThOffCoeffs(data,inst=True))
+            instSizer.Add(wx.StaticText(G2frame.dataWindow,-1,
+                ' 2\u03b8 offset polynomial terms:\n   \u03942\u03b8(\xb0) = \u03a3 c_n\u00b7\u03b8^n,'
+                '\n   \u03b8 = Bragg angle (rad)'),0,WACV)
+            termSel = wx.ComboBox(G2frame.dataWindow,value=str(nTerms),
+                choices=[str(i) for i in range(G2lat.TThOffMAXN+1)],style=wx.CB_READONLY|wx.CB_DROPDOWN)
+            termSel.Bind(wx.EVT_COMBOBOX,OnTThOffTerms)
+            instSizer.Add(termSel,0,WACV)
+            instSizer.Add(G2G.HelpButton(G2frame.dataWindow,msg=TThOffHelpText,wrap=450),0,WACV)
+            for n in range(1,nTerms+1):
+                item = G2lat.TThOffPfx+str(n)
+                labelLst.append(item)
+                elemKeysLst.append([item,1])
+                dspLst.append([12,6,'g'])
+                refFlgElem.append([item,2])
+                instSizer.Add(wx.StaticText(G2frame.dataWindow,-1,
+                    ' {} (c{}\u00b7\u03b8^{}) ({:.6g}): '.format(item,n,n,insDef[item])),0,WACV)
+                itemVal = G2G.ValidatedTxtCtrl(G2frame.dataWindow,insVal,item,nDig=(12,6,'g'),typeHint=float,OnLeave=AfterChange)
+                instSizer.Add(itemVal,0,WACV)
+                instSizer.Add(RefineBox(item),0,WACV)
 
         def MakeLamSizer():
             if 'Lam1' in insVal:
@@ -3108,6 +3183,12 @@ def UpdateInstrumentGrid(G2frame,data):
         if 'SEC' in insVal['Type']:
             text += ' (NB: Enter microscope voltage in keV to get wavelength)'
         mainSizer.Add(wx.StaticText(G2frame.dataWindow,-1,text))
+        try:
+            G2lat.checkTThOff(data)
+        except ValueError as msg:
+            txt = wx.StaticText(G2frame.dataWindow,-1,' Error: {}'.format(msg))
+            txt.SetForegroundColour('red')
+            mainSizer.Add(txt)
         instSizer = wx.FlexGridSizer(0,3,5,5)
         labelLst[:],elemKeysLst[:],dspLst[:],refFlgElem[:] = [],[],[],[]
         if 'P' in insVal['Type']:                   #powder data
@@ -3129,6 +3210,7 @@ def UpdateInstrumentGrid(G2frame,data):
                         instSizer.Add(itemVal,0,WACV)
                         refFlgElem.append([item,2])
                         instSizer.Add(RefineBox(item),0,WACV)
+                MakeTThOffSizer()
                 if 'C' in insVal['Type']:
                     itemList = ['U','V','W','X','Y','Z','SH/L']
                     Reference = """References:
@@ -3475,6 +3557,9 @@ def UpdateInstrumentGrid(G2frame,data):
                 Items += ['Azimuth','U','V','W','X','Y','Z','alpha-0','alpha-1','beta-0','beta-1']
             else: #'A'
                 Items += ['Azimuth','U','V','W','X','Y','Z','alpha-0','alpha-1','beta-0','beta-1','SH/L']
+            # 2theta offset polynomial terms present in all histograms shown
+            Items += [G2lat.TThOffPfx+str(n+1) for n in range(len(G2lat.getTThOffCoeffs(data,inst=True)))
+                if all([G2lat.TThOffPfx+str(n+1) in histdict[h] for h in histnames])]
         elif 'E' in data['Type'][1]:
             Items = ['2-theta','XE','YE','ZE','WE','A','B','C','X','Y','Z']
         elif 'T' in data['Type'][1]:            # TOF
@@ -3498,7 +3583,9 @@ def UpdateInstrumentGrid(G2frame,data):
             plotvals = []
             for i,h in enumerate(histnames):
                 miniSizer = wx.BoxSizer(wx.HORIZONTAL)
-                itemVal = G2G.ValidatedTxtCtrl(sdlg,histdict[h][k],1,nDig=(10,4),typeHint=float)
+                nDig = (10,4)
+                if k.startswith(G2lat.TThOffPfx): nDig = (12,6,'g')     #2theta offset terms may be small
+                itemVal = G2G.ValidatedTxtCtrl(sdlg,histdict[h][k],1,nDig=nDig,typeHint=float)
                 plotvals.append(histdict[h][k][1])
                 miniSizer.Add(itemVal)
                 miniSizer.Add((2,-1))

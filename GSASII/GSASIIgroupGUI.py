@@ -860,6 +860,8 @@ def getInstVals(G2frame,Histograms):
             else:
                 keylist += [('Lam','Lambda',None),]
             itemList = ['Zero','Polariz.']
+            # 2theta offset polynomial terms (if any) for this histogram
+            itemList += [G2lat.TThOffPfx+str(n+1) for n in range(len(G2lat.getTThOffCoeffs(insVal,inst=True)))]
             if 'C' in insType:
                 itemList += ['U','V','W','X','Y','Z','SH/L']
             elif 'B' in insType:
