@@ -3076,6 +3076,16 @@ class ExportCIF(G2fil.ExportBaseclass):
                     WriteCIFitem(self.fp, "  "+s)
 
             WriteReflStat(refcount,hklmin,hklmax,dmin,dmax,len(phaselist))
+            # 2theta offset polynomial (CW only): record coefficients
+            TThOffC = []
+            if inst['Type'][0][2:3] in ['A','B','C']:
+                TThOffC = G2lat.getTThOffCoeffs(inst,inst=True)
+            if TThOffC:
+                txt = ('2theta offset polynomial f = sum(c~n~ \\q~B~^n^), n = 1...{}; \\q~B~ = Bragg angle (radians),\n'
+                    ' f in degrees, 2\\q~meas~ = 2\\q~B~ + Zero + f. c~1~...c~{}~:\n  ').format(len(TThOffC),len(TThOffC))
+                sigs = [self.sigDict.get(':%d:%s%d'%(hId,G2lat.TThOffPfx,n+1)) for n in range(len(TThOffC))]
+                txt += ', '.join([('%.6g'%c if s is None else G2mth.ValEsd(c,s)) for c,s in zip(TThOffC,sigs)])
+                WriteCIFitem(self.fp, '_gsas_proc_2theta_offset_poly',txt)
             WriteCIFitem(self.fp, '\n# POWDER DATA TABLE')
             # is data fixed step? If the step varies by <0.01% treat as fixed step
             steps = abs(histblk['Data'][0][1:] - histblk['Data'][0][:-1])
@@ -3093,19 +3103,22 @@ class ExportCIF(G2fil.ExportBaseclass):
                 zerolst = histblk['Instrument Parameters'][0].get('Zero')
                 if zerolst: zero = zerolst[1]
                 zero = self.parmDict.get('Zero',zero)
-                if zero:
+                if zero and not TThOffC:
                     WriteCIFitem(self.fp, '_pd_proc_2theta_range_min', G2mth.ValEsd(histblk['Data'][0][0]-zero,-0.00009))
                     WriteCIFitem(self.fp, '_pd_proc_2theta_range_max', G2mth.ValEsd(histblk['Data'][0][-1]-zero,-0.00009))
                     WriteCIFitem(self.fp, '_pd_proc_2theta_range_inc', G2mth.ValEsd(steps.sum()/len(steps),-0.00009))
+            if TThOffC:     # corrected 2theta values are not evenly spaced; list them
+                fixedstep = False
+                zero = inst.get('Zero',[0,0])[1]
 
-            if zero:
+            if zero or TThOffC:
                 WriteCIFitem(self.fp, '_pd_proc_number_of_points', str(len(histblk['Data'][0])))
             else:
                 WriteCIFitem(self.fp, '_pd_meas_number_of_points', str(len(histblk['Data'][0])))
             WriteCIFitem(self.fp, '\nloop_')
             #            WriteCIFitem(self.fp, '   _pd_proc_d_spacing') # need easy way to get this
             if not fixedstep:
-                if zero:
+                if zero or TThOffC:
                     WriteCIFitem(self.fp, '   _pd_proc_2theta_corrected')
                 elif 'T' in inst['Type'][0]: # and not TOF
                     WriteCIFitem(self.fp, '   _pd_meas_time_of_flight')
@@ -3143,6 +3156,8 @@ class ExportCIF(G2fil.ExportBaseclass):
 
                     if fixedstep:
                         s = ""
+                    elif TThOffC:
+                        s = PutInCol(G2mth.ValEsd(G2lat.TThOffBragg(x-zero,TThOffC),-0.00009),10)
                     elif zero:
                         s = PutInCol(G2mth.ValEsd(x-zero,-0.00009),10)
                     else:

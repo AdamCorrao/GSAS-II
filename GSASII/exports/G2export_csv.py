@@ -168,7 +168,7 @@ class ExportPowderCSV(G2fil.ExportBaseclass):
         for parm in Parms:
             if parm in ['Type','Source',]:
                 line = '"Instparm: %s","%s"'%(parm,Parms[parm][0])
-            elif parm in ['Lam','Zero',]:
+            elif parm in ['Lam','Zero',] or parm.startswith(G2lat.TThOffPfx):
                 line = '"Instparm: %s",%10.6f'%(parm,Parms[parm][1])
             else:
                 line = '"Instparm: %s",%10.2f'%(parm,Parms[parm][1])
