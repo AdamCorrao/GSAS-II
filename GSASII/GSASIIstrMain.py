@@ -175,6 +175,37 @@ def IgnoredLatticePrms(Phases):
             copydict[pfx+'A0'] = [pfx+'A1',pfx+'A2']
     return ignore,copydict
 
+def TThOffAdvisory(varyList,Histograms,Phases):
+    '''Checks for refinement of 2theta offset polynomial terms (TThOff1,...)
+    together with parameters that they are strongly correlated with (wavelength,
+    lattice parameters, Dij, sample displacement terms). Zero is expected to be
+    refined with the polynomial and is not reported.
+
+    :param list varyList: names of the refined parameters
+    :returns: a message (str); empty if there is nothing to report
+    '''
+    msg = ''
+    for hist in Histograms:
+        if 'PWDR' not in hist: continue
+        hId = Histograms[hist]['hId']
+        hfx = ':%d:'%hId
+        tthVary = [item for item in varyList if item.startswith(hfx+G2lat.TThOffPfx)]
+        if not tthVary: continue
+        corrVary = [hfx+item for item in ['Lam','Shift','Transparency','DisplaceX','DisplaceY'] if hfx+item in varyList]
+        for phase in Phases:
+            if not Phases[phase]['Histograms'].get(hist,{}).get('Use',False): continue
+            pfx = '%d::'%Phases[phase]['pId']
+            phfx = '%d:%d:'%(Phases[phase]['pId'],hId)
+            corrVary += [pfx+'A%d'%i for i in range(6) if pfx+'A%d'%i in varyList]
+            corrVary += [phfx+item for item in ['D11','D22','D33','D12','D13','D23','eA','LayerDisp']
+                if phfx+item in varyList]
+        if corrVary:
+            if msg: msg += '\n'
+            msg += ('Note: 2theta offset polynomial terms for {} are refined together with\n  {}\n'
+                '  which are strongly correlated with them; fix these or expect large correlations.'
+                .format(hist,', '.join(corrVary)))
+    return msg
+
 def AllPrmDerivs(Controls,Histograms,Phases,restraintDict,rigidbodyDict,
     parmDict,varyList,calcControls,pawleyLookup,symHold,dlg=None):
     '''Computes the derivative of the fitting function (total Chi**2) with
@@ -233,6 +264,8 @@ def AllPrmDerivs(Controls,Histograms,Phases,restraintDict,rigidbodyDict,
         delta = max(abs(parmDict[prm])*0.0001,1e-6)
         if nam in ['Shift','DisplaceX','DisplaceY',]:
             delta = 0.1
+        elif nam.startswith(G2lat.TThOffPfx):
+            delta = 0.01
         elif nam.startswith('AUiso'):
             delta = 1e-5
         if nam[0] == 'A' and nam[1] in ['x','y','z']:
@@ -506,7 +539,14 @@ def Refine(GPXfile,dlg=None,makeBack=True,refPlotUpdate=None,newLeBail=False,all
     constrDict += TwConstr
     fixedList += TwFixed
     calcControls.update(controlDict)
-    histVary,histDict,histDict1, controlDict = G2stIO.GetHistogramData(Histograms,pFile=printFile)
+    try:
+        histVary,histDict,histDict1, controlDict = G2stIO.GetHistogramData(Histograms,pFile=printFile)
+    except G2obj.G2Exception as Msg:    # e.g. invalid 2theta offset polynomial terms
+        printFile.close()
+        if allDerivs: raise
+        G2fil.G2Print (' *** ERROR - '+str(Msg.msg)+' ***')
+        G2fil.G2Print (' *** Refine aborted ***')
+        return False,{'msg':str(Msg.msg)}
 
 
     calcControls.update(controlDict)
@@ -545,6 +585,12 @@ def Refine(GPXfile,dlg=None,makeBack=True,refPlotUpdate=None,newLeBail=False,all
             G2fil.G2Print(
                 'Frozen refined variables (due to exceeding limits)\n\t:{}'
                 .format(frozenList))
+    TThOffMsg = ''
+    if varyList is not None:    # check refinement of 2theta offset polynomial terms
+        TThOffMsg = TThOffAdvisory(varyListStart,Histograms,Phases)
+        if TThOffMsg:
+            G2fil.G2Print(TThOffMsg,mode='warn')
+            printFile.write('\n'+TThOffMsg+'\n')
 
     ifSeq = False
     printFile.write('\n Refinement results:\n')
@@ -562,6 +608,12 @@ def Refine(GPXfile,dlg=None,makeBack=True,refPlotUpdate=None,newLeBail=False,all
         IfOK,Rvals,result,covMatrix,sig,Lastshft = RefineCore(Controls,Histograms,Phases,restraintDict,
             rigidbodyDict,parmDict,histDict1,varyList,calcControls,pawleyLookup,ifSeq,printFile,dlg,
             refPlotUpdate=refPlotUpdate)
+        if TThOffMsg:  # 2theta offset polynomial advisory
+            if 'msg' in Rvals:
+                Rvals['msg'] += '\n'
+            else:
+                Rvals['msg'] = ''
+            Rvals['msg'] += TThOffMsg
         if IfOK:
             if len(covMatrix):      #empty for zero cycle refinement
                 sigDict = dict(zip(varyList,sig))
@@ -1002,7 +1054,13 @@ def SeqRefine(GPXfile,dlg,refPlotUpdate=None):
         Histo = {h:Histograms[h] for h in hlist}
         hapVary,hapDict,controlDict = G2stIO.GetHistogramPhaseData(Phases,Histo,Controls=calcControls,Print=False)
         calcControls.update(controlDict)
-        histVary,histDict,histDict1, controlDict = G2stIO.GetHistogramData(Histo,False)
+        try:
+            histVary,histDict,histDict1, controlDict = G2stIO.GetHistogramData(Histo,False)
+        except G2obj.G2Exception as Msg:    # e.g. invalid 2theta offset polynomial terms
+            printFile.close()
+            G2fil.G2Print (' *** ERROR - '+str(Msg.msg)+' ***')
+            G2fil.G2Print (' *** Refine aborted ***')
+            return False,str(Msg.msg)
         calcControls.update(controlDict)
         varyList = rbVary+hPhaseVary+hapVary+histVary
 #        if not ihst:
@@ -1150,11 +1208,30 @@ def SeqRefine(GPXfile,dlg,refPlotUpdate=None):
            printFile.write(
                ' The following refined variables have previously been frozen due to exceeding limits:\n\t{}\n'
                .format(s))
+        TThOffMsg = TThOffAdvisory(varyListStart,Histo,Phases)
+        if TThOffMsg:   # 2theta offset polynomial advisory; console & GUI: each kind of note once
+            printFile.write('\n'+TThOffMsg+'\n')
+            for note in TThOffMsg.split('\nNote: '):
+                if not note.startswith('Note: '): note = 'Note: '+note
+                key = note      # without histogram names & numbers
+                for h in hlist: key = key.replace(h,'').replace(':%d:'%Histograms[h]['hId'],'::')
+                if key in msgs.setdefault('TThOffKeys',[]):
+                    msgs['TThOffSkip'] = True
+                    continue
+                msgs['TThOffKeys'].append(key)
+                G2fil.G2Print(note,mode='warn')
+                msgs['TThOff'] = msgs['TThOff']+'\n'+note if 'TThOff' in msgs else note
         G2mv.Dict2Map(parmDict)  # impose constraints initially
         try:
             IfOK,Rvals,result,covMatrix,sig,Lastshft = RefineCore(Controls,Histo,Phases,restraintDict,
                 rigidbodyDict,parmDict,histDict1,varyList,calcControls,pawleyLookup,ifSeq,printFile,dlg,
                 refPlotUpdate=refPlotUpdate,ifPrint=pflag)
+            if TThOffMsg:  # 2theta offset polynomial advisory
+                if 'msg' in Rvals:
+                    Rvals['msg'] += '\n'
+                else:
+                    Rvals['msg'] = ''
+                Rvals['msg'] += TThOffMsg
             Histograms[hg]['Residuals']['chisq'] = Rvals['chisq']
             Histograms[hg]['Residuals']['RestraintSum'] = Rvals['RestraintSum']
             try:
@@ -1281,6 +1358,8 @@ def SeqRefine(GPXfile,dlg,refPlotUpdate=None):
     if postFrozenCount:
         msgs['Frozen'] = 'Ending refinement with {} Frozen variables ({} added now)\n'.format(postFrozenCount,postFrozenCount-preFrozenCount)
         printFile.write('\n'+msgs['Frozen'])
+    if msgs.get('TThOffSkip'):
+        msgs['TThOff'] += '\n  (similar notes for other histograms are in the .lst file)'
     printFile.close()
     G2fil.G2Print (' Sequential refinement results are in file: '+ospath.splitext(GPXfile)[0]+'.lst')
     G2fil.G2Print (' ***** Sequential refinement successful *****')
