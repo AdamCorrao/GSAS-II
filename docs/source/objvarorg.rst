@@ -885,6 +885,13 @@ Instrument Parameters[0]    Type [*]            (str) Histogram type:
                                                 :math:`\AA`, used with Lam1
 \                           I(L2)/I(L1)         (float) Ratio of Lam2 to Lam1, used with Lam1
 \                           Zero                (float) Two-theta zero correction in *degrees*
+\                           TThOff1, ...        (float) Optional two-theta offset polynomial coefficients
+                                                :math:`c_n`, n = 1,..., N (TThOff1 to TThOffN, contiguous,
+                                                :math:`N \le 3`). The offset,
+                                                :math:`\Delta 2\theta = \sum_{n=1}^{N} c_n \theta^n`
+                                                in *degrees*, where :math:`\theta` is the Bragg
+                                                angle in radians, is added to the computed peak
+                                                positions as Zero is. Absent when not used.
 \                           Azimuth [*]         (float) Azimuthal setting angle for data recorded with differing setting angles
 \                           U, V, W             (float) Cagliotti profile coefficients
                                                 for Gaussian instrumental broadening, where the

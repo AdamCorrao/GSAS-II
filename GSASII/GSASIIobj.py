@@ -678,6 +678,7 @@ def CompileVarDesc():
         '([UVW])$' : ('Gaussian instrument broadening \\1',1e-5),
         '([XYZ])$' : ('Cauchy instrument broadening \\1',1e-5),
         'Zero' : 'Debye-Scherrer/TOF zero correction',
+        'TThOff([123])$' : '2theta offset polynomial coef. c\\1 (deg 2theta per rad**\\1 of Bragg theta)',
         'Shift' : 'Bragg-Brentano sample displ.',
         'SurfRoughA' : 'Bragg-Brentano surface roughness A',
         'SurfRoughB' : 'Bragg-Brentano surface roughness B',

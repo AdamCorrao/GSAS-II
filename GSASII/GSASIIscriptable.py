@@ -2149,6 +2149,13 @@ class G2Project(G2ObjectWrapper):
         2. Phase parameters
         3. Histogram-and-Phase (HAP) parameters
 
+        As for instrument parameters that are not defined for all histograms,
+        setting the '2theta offset' key raises a ValueError if any selected
+        histogram is not constant wavelength (such as TOF); this is checked
+        for all selected histograms before any is changed. Use parameter
+        histogram to select the constant wavelength histograms. Clearing
+        '2theta offset' does nothing for histograms without the terms.
+
         .. seealso::
             :meth:`G2PwdrData.set_refinements`
             :meth:`G2PwdrData.clear_refinements`
@@ -2205,6 +2212,10 @@ class G2Project(G2ObjectWrapper):
             else:
                 raise ValueError("Unknown refinement key", key)
 
+        if '2theta offset' in pwdr_set:  # check all histograms before any is changed
+            for hist in hists:
+                if isinstance(hist, G2PwdrData):
+                    hist._check2thetaOffset(pwdr_set['2theta offset'])
         for hist in hists:
             if isinstance(hist, G2PwdrData):
                 hist.set_refinements(pwdr_set)
@@ -3593,7 +3604,7 @@ class G2PwdrData(G2ObjectWrapper):
     @staticmethod
     def is_valid_refinement_key(key):
         valid_keys = ['Limits', 'Sample Parameters', 'Background',
-                      'Instrument Parameters']
+                      'Instrument Parameters', '2theta offset']
         return key in valid_keys
 
     #@property
@@ -4188,7 +4199,26 @@ class G2PwdrData(G2ObjectWrapper):
                         instrument[iparam][2] = True
                     except IndexError:
                         errmsg = f"Invalid key: {iparam}"
+                    except KeyError:
+                        raise KeyError(self._undefinedInstPrmMsg(iparam)) from None
                     if errmsg: raise ValueError(errmsg)
+            elif key == '2theta offset':
+                if self.data['Instrument Parameters'][0]['Type'][0][2:3] not in ('A','B','C'):
+                    raise ValueError(f"'2theta offset' is for constant wavelength histograms only; "
+                        f"{self.name} is not (use histogram= to select histograms)")
+                if isinstance(value, (bool, np.bool_)):
+                    if value and not G2lat.getTThOffKeys(self.data['Instrument Parameters'][0]):
+                        raise ValueError(f"No 2theta offset terms defined for {self.name}; "
+                            "use {'no. coeffs': N} or set_offset_poly()")
+                    self.set_offset_poly(refine=value)
+                elif isinstance(value, dict):
+                    unknown = [k for k in value if k not in ('no. coeffs', 'coeffs', 'refine')]
+                    if unknown:
+                        raise ValueError(f"Invalid '2theta offset' key(s): {unknown}")
+                    self.set_offset_poly(coeffs=value.get('coeffs'),
+                        nterms=value.get('no. coeffs'), refine=value.get('refine', True))
+                else:
+                    raise ValueError(f"'2theta offset' value must be True, False or a dict, not {value!r}")
             else:
                 raise ValueError("Unknown key:", key)
         # Fit fixed points after the fact - ensure they are after fixed points
@@ -4233,9 +4263,138 @@ class G2PwdrData(G2ObjectWrapper):
             elif key == 'Instrument Parameters':
                 instrument, secondary = self.data['Instrument Parameters']
                 for iparam in value:
+                    if iparam not in instrument:
+                        raise KeyError(self._undefinedInstPrmMsg(iparam))
                     instrument[iparam][2] = False
+            elif key == '2theta offset':
+                # clear refinement flags for all 2theta offset terms; values are kept
+                for item in G2lat.getTThOffKeys(self.data['Instrument Parameters'][0]):
+                    self.data['Instrument Parameters'][0][item][2] = False
             else:
                 raise ValueError("Unknown key:", key)
+
+    def _check2thetaOffset(self, value):
+        '''Raises an exception if value cannot be used for the '2theta offset'
+        key in :meth:`set_refinements` for this histogram; nothing is changed
+        '''
+        Inst = self.data['Instrument Parameters'][0]
+        saved = copy.deepcopy(Inst)
+        try:
+            self.set_refinements({'2theta offset': value})
+        finally:
+            Inst.clear()
+            Inst.update(saved)
+
+    def _undefinedInstPrmMsg(self, iparam):
+        'error message for an instrument parameter not defined for this histogram'
+        errmsg = f"Instrument parameter {iparam} is not defined for histogram {self.name}"
+        if str(iparam).startswith(G2lat.TThOffPfx):
+            errmsg += "; use set_offset_poly() or the '2theta offset' key to define 2theta offset terms"
+        return errmsg
+
+    def set_offset_poly(self, coeffs=None, nterms=None, refine=None):
+        '''Sets the 2\u03b8 offset polynomial for a constant wavelength
+        histogram. Its value,
+
+        .. math::
+
+           \\Delta 2\\theta = \\sum_{n=1}^{N} c_n \\theta^n ,
+
+        where :math:`\\theta` is the Bragg angle in radians, is added (in
+        degrees 2\u03b8) to the computed peak positions in the same way as
+        Zero, which serves as the constant term. The coefficients
+        :math:`c_n` are kept as instrument parameters ``TThOff1``...
+        ``TThOffN`` (variable names ``:h:TThOffn``). The whole set of terms is
+        replaced, so terms above N are removed. The terms are
+        strongly correlated with the wavelength, lattice and sample
+        displacement parameters; use no more than 3 terms if possible.
+
+        :param list coeffs: values for :math:`c_1 ... c_N` (floats). If None
+          (default), the current values are kept and any added terms are
+          set to 0.0.
+        :param int nterms: the number of terms, N (0 to 3). If None (default),
+          N is ``len(coeffs)``, or the current number of terms if coeffs is
+          None. Use 0 (or ``coeffs=[]``) to remove all terms.
+        :param refine: refinement flag(s): None (default) keeps the current
+          flags (added terms are not refined); True or False sets
+          all terms; or a list of N bool values.
+        :returns: None
+
+        A ValueError is raised for a histogram that is not constant
+        wavelength, for N > 3, for invalid values or if coeffs and nterms
+        do not agree. Example::
+
+            hist.set_offset_poly([0.0123, -0.0045, 0.0011], refine=[True, True, False])
+        '''
+        Inst = self.data['Instrument Parameters'][0]
+        curTerms = [Inst[G2lat.TThOffPfx+str(n+1)] for n in
+                        range(len(G2lat.getTThOffCoeffs(Inst, inst=True)))]
+        try:
+            if coeffs is not None: coeffs = list(coeffs)
+            if refine is not None and not isinstance(refine, (bool, np.bool_)):
+                if isinstance(refine, str): raise TypeError
+                refine = list(refine)
+                if any(isinstance(r, str) for r in refine): raise TypeError
+        except TypeError:
+            raise ValueError('2theta offset coeffs must be a list and refine a bool or a list of bool values')
+        if nterms is None and coeffs is None:   # current terms are kept; check them
+            try:
+                G2lat.checkTThOff(Inst)
+            except ValueError as msg:
+                raise ValueError(f'Histogram {self.name}: {msg}; specify nterms or coeffs to replace the terms')
+        if nterms is None:
+            nterms = len(curTerms) if coeffs is None else len(coeffs)
+        try:
+            nterms = int(nterms)
+            if nterms < 0: raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError(f'Invalid number of 2theta offset terms: {nterms!r}')
+        if coeffs is not None and len(coeffs) != nterms:
+            raise ValueError(f'{len(coeffs)} 2theta offset coefficients supplied for {nterms} terms')
+        if not isinstance(refine, list):
+            refine = nterms*[refine]
+        elif len(refine) != nterms:
+            raise ValueError(f'{len(refine)} 2theta offset refine flags supplied for {nterms} terms')
+        newTerms = {}
+        for n in range(nterms):
+            if n < len(curTerms):
+                term = list(curTerms[n])
+            else:
+                term = [0.0, 0.0, False]
+            if coeffs is not None:
+                term[0] = term[1] = coeffs[n]
+            if refine[n] is not None:
+                term[2] = bool(refine[n])
+            newTerms[G2lat.TThOffPfx+str(n+1)] = term
+        newTerms['Type'] = Inst['Type']
+        try:
+            G2lat.checkTThOff(newTerms)     # validate before changing anything
+        except ValueError as msg:
+            raise ValueError(f'Histogram {self.name}: {msg}')
+        del newTerms['Type']
+        if coeffs is not None:
+            for item in newTerms:
+                newTerms[item][0] = newTerms[item][1] = float(newTerms[item][1])
+        G2lat.replaceTThOff(Inst, newTerms)
+
+    def get_offset_poly(self):
+        '''Returns the 2\u03b8 offset polynomial terms for the histogram
+        (see :meth:`set_offset_poly`).
+
+        :returns: a dict with keys 'no. coeffs' (int, N), 'coeffs' (list of N
+          floats, :math:`c_1 ... c_N`) and 'refine' (list of N bool values), as
+          can be used with the '2theta offset' key in :meth:`set_refinements`.
+          N is 0 when no terms are defined. A ValueError is raised if the terms
+          are invalid (such as not contiguous).
+        '''
+        Inst = self.data['Instrument Parameters'][0]
+        try:
+            N = G2lat.checkTThOff(Inst)
+        except ValueError as msg:
+            raise ValueError(f'Histogram {self.name}: {msg}')
+        items = [Inst[G2lat.TThOffPfx+str(n+1)] for n in range(N)]
+        return {'no. coeffs': N, 'coeffs': [item[1] for item in items],
+                'refine': [bool(item[2]) for item in items]}
 
     def add_peak(self,area,dspace=None,Q=None,ttheta=None):
         '''Adds a single peak to the peak list
@@ -4474,7 +4633,13 @@ class G2PwdrData(G2ObjectWrapper):
             S = File.readline()
         File.close()
         LoadG2fil()
-        self.data['Instrument Parameters'][0] = G2fil.makeInstDict(newItems,newVals,len(newVals)*[False,])
+        newInst = G2fil.makeInstDict(newItems,newVals,len(newVals)*[False,])
+        try:        # validate 2theta offset polynomial terms
+            G2lat.checkTThOff(newInst)
+        except ValueError as msg:
+            raise ValueError(f'Error in {filename}: {msg}')
+        # all parameters are replaced, so 2theta offset terms are not merged
+        self.data['Instrument Parameters'][0] = newInst
 
     def EditSimulated(self,Tmin, Tmax, Tstep=None, Npoints=None):
         '''Change the parameters for an existing simulated powder histogram.

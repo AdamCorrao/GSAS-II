@@ -384,6 +384,9 @@ method                                                     Use
                                                          and :meth:`~GSASIIscriptable.G2PwdrData.ref_back_peak`.
 :meth:`~GSASIIscriptable.G2PwdrData.fit_fixed_points`    Fits background to the specified fixed points.
 :meth:`~GSASIIscriptable.G2PwdrData.set_background`      Sets a background histogram that will be subtracted (point by point) from the current histogram.
+:meth:`~GSASIIscriptable.G2PwdrData.set_offset_poly`     Sets the 2-theta offset polynomial terms (values, number of terms and refinement flags) for
+                                                         a constant wavelength histogram. Also see :meth:`~GSASIIscriptable.G2PwdrData.get_offset_poly`
+                                                         and the ``'2theta offset'`` key in :ref:`Histogram_parameters_table`.
 :meth:`~GSASIIscriptable.G2PwdrData.calc_autobkg`        Estimates the background and sets the fixed background points from that.
 :meth:`~GSASIIscriptable.G2PwdrData.getdata`             Provides access to the diffraction data associated with the histogram.
 :meth:`~GSASIIscriptable.G2PwdrData.reflections`         Provides access to the reflection lists for the histogram.
@@ -831,6 +834,38 @@ Instrument Parameters                       As in Sample Parameters, provide as 
 \                     SH/L                  Finger-Cox-Jephcoat low-angle peak asymmetry
 \                     Polariz.              Polarization parameter
 \                     Lam                   Lambda, the incident wavelength
+\                     TThOff1, ...          2-theta offset polynomial coefficients (only
+                                            when defined; see '2theta offset', below)
+
+2theta offset                               2-theta offset polynomial for constant
+                                            wavelength histograms,
+                                            :math:`\Delta 2\theta = \sum_{n=1}^{N} c_n \theta^n`
+                                            (degrees), where :math:`\theta` is the Bragg
+                                            angle in radians, added to the computed peak
+                                            positions as Zero is (instrument parameters
+                                            TThOff1...TThOffN). Value will be a dict or
+                                            a boolean. If True or False, the refine
+                                            flags for all defined terms are set to that.
+                                            Available for constant wavelength powder
+                                            histograms only; with
+                                            :meth:`~GSASIIscriptable.G2Project.set_refinement`
+                                            or :meth:`~GSASIIscriptable.G2Project.do_refinements`,
+                                            no histogram is changed if any selected
+                                            histogram is not constant wavelength (use
+                                            the histogram argument to select them).
+                                            When value is a dict, the defined terms are
+                                            replaced (see
+                                            :meth:`~GSASIIscriptable.G2PwdrData.set_offset_poly`);
+                                            supply any of the following keys:
+\                     'no. coeffs'          Number of terms, N (0 to 3); 0 removes
+                                            the terms.
+                                            Added terms start at 0.0.
+\                     coeffs                List of N floats, values for
+                                            :math:`c_1, ..., c_N`
+\                     refine                True (default) or False for all
+                                            terms or a list of N bool values.
+                                            With clear_refinements, any value clears
+                                            all refine flags (the terms are kept).
 
 Single xtal                                 As in Sample Parameters, provide as a **list** of
                                             subkeys to set or clear refinement flags,
