@@ -3531,6 +3531,9 @@ def GetReflPos(refl,im,wave,A,pfx,hfx,phfx,calcControls,parmDict):
         else:               #Debye-Scherrer - simple but maybe not right
             pos -= 2.0*const*(parmDict[hfx+'DisplaceX']*cosd(pos)+(parmDict[hfx+'DisplaceY']+parmDict[phfx+'LayerDisp'])*sind(pos))
         pos += parmDict[hfx+'Zero']
+        TThOffC = G2lat.getTThOffCoeffs(parmDict,hfx)
+        if TThOffC:     #2theta offset polynomial in Bragg theta (radians)
+            pos += G2lat.TThOffset(np.arcsin(wave/(2.0*d)),TThOffC)[0]
     elif 'E' in calcControls[hfx+'histType']:
         pos = 12.397639/(2.0*d*sind(parmDict[hfx+'2-theta']/2.0))+parmDict[hfx+'ZE']+parmDict[hfx+'YE']*d+parmDict[hfx+'XE']*d**2
     elif 'T' in calcControls[hfx+'histType']:
@@ -3538,8 +3541,13 @@ def GetReflPos(refl,im,wave,A,pfx,hfx,phfx,calcControls,parmDict):
         #do I need sample position effects - maybe?
     return pos
 
-def GetReflPosDerv(refl,im,wave,A,pfx,hfx,phfx,calcControls,parmDict):
-    'Compute derivatives for reflection positions'
+def GetReflPosDerv(refl,im,wave,A,pfx,hfx,phfx,calcControls,parmDict,tthOff=None):
+    '''Compute derivatives for reflection positions
+
+    :param tuple tthOff: for CW data with a 2theta offset polynomial (see
+      :func:`GSASIIlattice.TThOffset`), (f,1+f') where f is the offset (deg)
+      and f' = df/d(2theta); default None for none.
+    '''
     dpr = 180./np.pi
     if im:
         h,k,l,m = refl[:4]
@@ -3560,6 +3568,11 @@ def GetReflPosDerv(refl,im,wave,A,pfx,hfx,phfx,calcControls,parmDict):
         dpdZ = 1.0
         dpdV = np.array([2.*h*A[0]+k*A[3]+l*A[4],2*k*A[1]+h*A[3]+l*A[5],
             2*l*A[2]+h*A[4]+k*A[5]])*m*const*wave/(2.0*dst)
+        if tthOff:      #2theta offset polynomial: remove f & apply chain factor (1+f')
+            pos -= tthOff[0]
+            dpdw *= tthOff[1]
+            dpdA *= tthOff[1]
+            dpdV *= tthOff[1]
         shft = 9.e-2/(np.pi*parmDict[hfx+'Gonio. radius'])                  #shifts in microns
         if 'Bragg' in calcControls[hfx+'instType']:
             dpdSh = -4.*shft*cosd(pos/2.0)
@@ -3626,9 +3639,12 @@ def GetHStrainShift(refl,im,SGData,phfx,hfx,calcControls,parmDict):
     else:
         return -Dij*parmDict[hfx+'difC']*0.5*refl[4+im]**2
 
-def GetHStrainShiftDerv(refl,im,SGData,phfx,hfx,calcControls,parmDict):
+def GetHStrainShiftDerv(refl,im,SGData,phfx,hfx,calcControls,parmDict,tthOff=None):
     '''Computes the derivatives due to the shifts in peak position from Hydrostatic strain
     (HStrain, Dij terms).
+
+    :param tuple tthOff: for CW data with a 2theta offset polynomial, (f,1+f')
+      as in :func:`GetReflPosDerv`; default None for none.
     '''
     laue = SGData['SGLaue']
     uniq = SGData['SGUniq']
@@ -3656,8 +3672,11 @@ def GetHStrainShiftDerv(refl,im,SGData,phfx,hfx,calcControls,parmDict):
         dDijDict = {phfx+'D11':h**2,phfx+'D22':k**2,phfx+'D33':l**2,
             phfx+'D12':h*k,phfx+'D13':h*l,phfx+'D23':k*l}
     if calcControls[hfx+'histType'][2] in ['A','B','C']:
+        tth,fac = refl[5+im],1.0
+        if tthOff:      #2theta offset polynomial: remove f & apply chain factor (1+f')
+            tth,fac = refl[5+im]-tthOff[0],tthOff[1]
         for item in dDijDict:
-            dDijDict[item] *= 180.0*refl[4+im]**2*tand(refl[5+im]/2.0)/np.pi
+            dDijDict[item] *= fac*180.0*refl[4+im]**2*tand(tth/2.0)/np.pi
     elif 'E' in calcControls[hfx+'histType']:
         for item in dDijDict:
             dDijDict[item] *= refl[5+im]/refl[4+im]**2
@@ -4275,6 +4294,7 @@ def getPowderProfileDerv(args):
     cw = np.diff(ma.getdata(x))
     cw = np.append(cw,cw[-1])
     Ka2 = False #also for TOF!
+    TThOffC = []    #2theta offset polynomial coefficients (CW only)
     if histType[2] in ['A','B','C']:
         if 'B' not in histType:
             shl = max(parmDict[hfx+'SH/L'],0.002)
@@ -4286,6 +4306,7 @@ def getPowderProfileDerv(args):
             kRatio = parmDict[hfx+'I(L2)/I(L1)']
         else:
             wave = parmDict[hfx+'Lam']
+        TThOffC = G2lat.getTThOffCoeffs(parmDict,hfx)
     for phase in Histogram['Reflection Lists']:
         refDict = Histogram['Reflection Lists'][phase]
         if phase not in Phases:     #skips deleted or renamed phases silently!
@@ -4458,8 +4479,13 @@ def getPowderProfileDerv(args):
                     dMdv[idx] = dMdpw
                 except: # ValueError:
                     pass
+            tthOff = None
             if histType[2] in ['A','B','C']:
-                dpdA,dpdw,dpdZ,dpdSh,dpdTr,dpdX,dpdY,dpdV = GetReflPosDerv(refl,im,wave,A,pfx,hfx,phfx,calcControls,parmDict)
+                if TThOffC:     #2theta offset polynomial: f, 1+f' (f' = df/d(2theta)) & thB in radians
+                    thB = np.arcsin(wave/(2.0*refl[4+im]))
+                    f,dfdth = G2lat.TThOffset(thB,TThOffC)
+                    tthOff = (f,1.0+dfdth*np.pi/360.)
+                dpdA,dpdw,dpdZ,dpdSh,dpdTr,dpdX,dpdY,dpdV = GetReflPosDerv(refl,im,wave,A,pfx,hfx,phfx,calcControls,parmDict,tthOff)
                 names = {hfx+'Scale':[dIdsh,'int'],hfx+'Polariz.':[dIdpola,'int'],phfx+'Scale':[dIdsp,'int'],
                     hfx+'U':[tanth**2,'sig'],hfx+'V':[tanth,'sig'],hfx+'W':[1.0,'sig'],
                     hfx+'X':[1.0/costh,'gam'],hfx+'Y':[tanth,'gam'],hfx+'Z':[1.0,'gam'],
@@ -4475,6 +4501,8 @@ def getPowderProfileDerv(args):
                         hfx+'SurfRoughB':[dFdAb[1],'int'],})
                 else:
                     names.update({hfx+'DisplaceX':[dpdX,'pos'],hfx+'DisplaceY':[dpdY,'pos'],hfx+'Absorption':[dFdAb,'int'],})
+                if TThOffC:     #dpos/dc_n = thB**n
+                    names.update({hfx+G2lat.TThOffPfx+str(n):[thB**n,'pos'] for n in range(1,len(TThOffC)+1)})
             elif 'T' in histType:   #'T'OF
                 dpdA,dpdZ,dpdDC,dpdDA,dpdDB,dpdV = GetReflPosDerv(refl,im,0.0,A,pfx,hfx,phfx,calcControls,parmDict)
                 names = {hfx+'Scale':[dIdsh,'int'],phfx+'Scale':[dIdsp,'int'],
@@ -4538,7 +4566,7 @@ def getPowderProfileDerv(args):
                     depDerivDict[name][iBeg:iFin] += dpdA*dervDict['pos']
                     if Ka2 and iFin2-iBeg2:
                         depDerivDict[name][iBeg2:iFin2] += dpdA*dervDict2['pos']
-            dDijDict = GetHStrainShiftDerv(refl,im,SGData,phfx,hfx,calcControls,parmDict)
+            dDijDict = GetHStrainShiftDerv(refl,im,SGData,phfx,hfx,calcControls,parmDict,tthOff)
             for name in dDijDict:
                 if name in varylist:
                     dMdv[varylist.index(name)][iBeg:iFin] += dDijDict[name]*dervDict['pos']

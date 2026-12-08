@@ -270,7 +270,10 @@ def ReadCheckConstraints(GPXfile, seqHist=None,Histograms=None,Phases=None,
     parmDict.update(phaseDict)
     hapVary,hapDict,controlDict = GetHistogramPhaseData(Phases,Histograms,Print=False,resetRefList=False)
     parmDict.update(hapDict)
-    histVary,histDict,histDict1, controlDict = GetHistogramData(Histograms,Print=False)
+    try:
+        histVary,histDict,histDict1, controlDict = GetHistogramData(Histograms,Print=False)
+    except G2obj.G2Exception as msg:    # e.g. invalid 2theta offset polynomial terms
+        return 'Error: '+str(msg.msg),''
     parmDict.update(histDict)
     varyList = rbVary+phaseVary+hapVary+histVary
     msg = G2mv.EvaluateMultipliers(constrDict,phaseDict,hapDict,histDict)
@@ -3991,6 +3994,10 @@ def GetHistogramData(Histograms,Print=True,pFile=None):
                 for key in Inst[1]:
                     histDict1[pfx+'pdabc']=Inst[1][key]
 
+            try:        #validate 2theta offset polynomial terms (CW only)
+                G2lat.checkTThOff(Inst[0])
+            except ValueError as msg:
+                raise G2obj.G2Exception(f'Error in histogram {histogram}: {msg}')
             Type,instDict,insVary = GetInstParms(hId,Inst[0])
 
             controlDict[pfx+'histType'] = Type

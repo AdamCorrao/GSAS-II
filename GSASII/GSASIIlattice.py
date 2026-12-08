@@ -1548,6 +1548,140 @@ def permutations(items):
     """ take all items, order matters """
     return combinations(items, len(items))
 
+#2theta offset polynomial for constant wavelength powder data
+#  f(thB) = sum_{n=1..N} c_n*thB**n; thB = Bragg angle in radians, f in deg 2theta,
+#  added to the CW peak position like Zero. Coefficients are kept in Inst[0] as
+#  'TThOff1'...'TThOffN' ([original, current, refine flag]).
+TThOffPfx = 'TThOff'    #prefix for the 2theta offset polynomial coefficient names
+TThOffMAXN = 3          #max. number of 2theta offset polynomial coefficients
+TThOffBraggWarned = set()   #coefficient sets for which TThOffBragg has printed a warning
+
+def getTThOffCoeffs(parms,pfx='',inst=False):
+    '''Get the 2theta offset polynomial coefficients c_1...c_N
+
+    :param dict parms: a dict with the 'TThOff1',... entries (possibly prefixed),
+      such as an instrument parameter dict (Inst[0]) or a refinement parmDict
+    :param str pfx: prefix for the names (e.g. ':0:' for a parmDict)
+    :param bool inst: True if parms is an instrument parameter dict, where
+      the current value is item [1] of each entry
+    :returns: list of coefficients (len N; [] if there are none); only
+      contiguous terms starting at 1 are returned
+    '''
+    if pfx+TThOffPfx+'1' not in parms:
+        return []
+    coeffs = []
+    n = 1
+    while pfx+TThOffPfx+str(n) in parms:
+        if inst:
+            coeffs.append(parms[pfx+TThOffPfx+str(n)][1])
+        else:
+            coeffs.append(parms[pfx+TThOffPfx+str(n)])
+        n += 1
+    return coeffs
+
+def getTThOffKeys(Inst):
+    '''Get the names of all 2theta offset polynomial entries in a dict
+
+    :returns: sorted list of names starting with 'TThOff' (including invalid ones)
+    '''
+    return sorted([key for key in Inst if str(key).startswith(TThOffPfx)])
+
+def checkTThOff(Inst):
+    '''Check the 2theta offset polynomial entries in an instrument parameter
+    dict (Inst[0]). Raises ValueError for non-contiguous terms or terms not
+    starting at 1, a TThOff0 or otherwise misnamed term, more than TThOffMAXN
+    terms, non-numeric values or 2theta offset terms on a histogram that is
+    not constant wavelength (TOF, EDX).
+
+    :returns: N, the number of coefficients (0 if none)
+    '''
+    keys = getTThOffKeys(Inst)
+    if not keys:
+        return 0
+    nums = []
+    for key in keys:
+        num = key[len(TThOffPfx):]
+        if not num.isdigit() or int(num) < 1 or str(int(num)) != num:
+            raise ValueError('Invalid 2theta offset polynomial term {}; terms must be {}1...{}{}'.format(
+                key,TThOffPfx,TThOffPfx,TThOffMAXN))
+        nums.append(int(num))
+    nums.sort()
+    if nums != list(range(1,len(nums)+1)):
+        raise ValueError('2theta offset polynomial terms must be contiguous starting at {}1; found {}'.format(
+            TThOffPfx,', '.join([TThOffPfx+str(i) for i in nums])))
+    if len(nums) > TThOffMAXN:
+        raise ValueError('Too many 2theta offset polynomial terms ({}); max. is {}'.format(len(nums),TThOffMAXN))
+    if 'Type' not in Inst or Inst['Type'][0][2:3] not in ['A','B','C']:
+        raise ValueError('2theta offset polynomial terms ({}) are only allowed for constant wavelength data'.format(
+            ', '.join(keys)))
+    for key in keys:
+        try:
+            val = Inst[key][1]
+            if isinstance(val,(bool,str)) or not np.isfinite(float(val)):
+                raise TypeError
+        except (TypeError,ValueError,IndexError,KeyError):
+            raise ValueError('Invalid value for 2theta offset polynomial term {}: {}'.format(key,Inst[key]))
+    return len(nums)
+
+def replaceTThOff(dstInst,srcInst):
+    '''Replace the 2theta offset polynomial entries in instrument parameter
+    dict dstInst by (copies of) those in srcInst. All 'TThOff...' entries in
+    dstInst are removed first, so that terms not in srcInst are not kept.
+
+    :returns: number of entries copied
+    '''
+    for key in getTThOffKeys(dstInst):
+        del dstInst[key]
+    keys = getTThOffKeys(srcInst)
+    for key in keys:
+        dstInst[key] = copy.deepcopy(srcInst[key])
+    return len(keys)
+
+def TThOffset(thB,coeffs):
+    '''Compute the 2theta offset polynomial f = sum_{n=1..N} c_n*thB**n
+
+    :param thB: Bragg angle(s) theta in radians (float or array)
+    :param list coeffs: coefficients c_1...c_N (from :func:`getTThOffCoeffs`)
+    :returns: f (deg 2theta), df/dthB (deg 2theta per radian theta)
+    '''
+    f = 0.
+    dfdth = 0.
+    for n,c in enumerate(coeffs):
+        f += c*thB**(n+1)
+        dfdth += (n+1)*c*thB**n
+    return f,dfdth
+
+def TThOffBragg(tth,coeffs):
+    '''Remove the 2theta offset polynomial from a 2theta value, i.e. solve
+    tth = tthB+f(tthB/2) for the Bragg 2theta, tthB, by Newton iteration.
+    Any Zero correction must be removed from tth beforehand.
+
+    :param tth: 2theta value(s) in deg (float, array or masked array)
+    :param list coeffs: coefficients c_1...c_N (from :func:`getTThOffCoeffs`)
+    :returns: Bragg 2theta value(s), deg. Where there is no valid solution,
+      i.e. where 1+f' <= 0 (the coefficients are unphysical) or the iteration
+      does not converge, the last estimate is returned and a warning is
+      printed (once for each set of coefficients); no exception is raised,
+      as this is used for plotting.
+    '''
+    if not len(coeffs):
+        return tth
+    tthB = tth
+    for i in range(20):
+        f,dfdth = TThOffset(np.pi*tthB/360.,coeffs)
+        den = 1.+dfdth*np.pi/360.
+        delt = (tthB+f-tth)/den
+        tthB = tthB-delt
+        if np.all(np.abs(np.ma.filled(delt,0.)) < 1.e-10):
+            break
+    bad = np.ma.filled((den <= 0.)|(np.abs(delt) > 1.e-6),False)   #1+f' <= 0 or not converged
+    if np.any(bad) and tuple(coeffs) not in TThOffBraggWarned:
+        TThOffBraggWarned.add(tuple(coeffs))
+        from . import GSASIIfiles as G2fil
+        G2fil.G2Print('Warning: 2theta offset polynomial {} cannot be inverted at {} point(s) (1+df/d(2theta) <= 0'
+            ' or no convergence); the coefficients are probably unphysical'.format(list(coeffs),np.sum(bad)),mode='warn')
+    return tthB
+
 #reflection generation routines
 #for these: H = [h,k,l]; A is as used in calc_rDsq; G - inv metric tensor, g - metric tensor;
 #           cell - a,b,c,alp,bet,gam in A & deg
@@ -1562,6 +1696,9 @@ def Pos2dsp(Inst,pos):
         return 12.398/(2.0*pos*sind(Inst['2-theta'][1]/2.0))
     else:   #'PKS', 'C' or 'B'
         wave = G2mth.getWave(Inst)
+        TThOffC = getTThOffCoeffs(Inst,inst=True)
+        if TThOffC:     #remove 2theta offset polynomial
+            return wave/(2.0*sind(TThOffBragg(pos-Inst.get('Zero',[0,0])[1],TThOffC)/2.0))
         return wave/(2.0*sind((pos-Inst.get('Zero',[0,0])[1])/2.0))
 
 def TOF2dsp(Inst,Pos):
@@ -1592,6 +1729,9 @@ def Dsp2pos(Inst,dsp):
         wave = G2mth.getWave(Inst)
         val = min(0.995,wave/(2.*dsp))  #set max at 168deg
         pos = 2.0*asind(val)+Inst.get('Zero',[0,0])[1]
+        TThOffC = getTThOffCoeffs(Inst,inst=True)
+        if TThOffC:     #add 2theta offset polynomial
+            pos += TThOffset(np.arcsin(val),TThOffC)[0]
     return pos
 
 def getPeakPos(dataType,parmdict,dsp):
@@ -1603,6 +1743,9 @@ def getPeakPos(dataType,parmdict,dsp):
         pos = 12.398/(2.0*dsp*sind(parmdict['2-theta']/2.0)+parmdict['ZE']+parmdict['YE']*dsp+parmdict['XE']*dsp**2)
     else:   #'A', 'B' or 'C'
         pos = 2.0*asind(parmdict['Lam']/(2.*dsp))+parmdict['Zero']
+        TThOffC = getTThOffCoeffs(parmdict)
+        if TThOffC:     #add 2theta offset polynomial
+            pos += TThOffset(np.arcsin(parmdict['Lam']/(2.*dsp)),TThOffC)[0]
     return pos
 
 def calc_rDsq(H,A):
